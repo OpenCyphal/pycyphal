@@ -35,7 +35,11 @@ jobs:
         if: ${{ runner.os == 'Linux' }}
         run: |
           sudo apt-get --ignore-missing update || true
-          sudo apt-get install -y linux-*-extra-$(uname -r) graphviz ncat
+          sudo apt-get install -y graphviz ncat
+          # Ubuntu 26.04 runners include vcan in the base kernel modules.
+          if ! modinfo vcan >/dev/null 2>&1; then
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          fi
           
           # Configure socketcand
           sudo apt-get install -y meson libconfig-dev libsocketcan-dev
