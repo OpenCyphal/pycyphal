@@ -8,6 +8,11 @@ v1.27
 
 - Add set_internal_error_handler - registers a hook, that is called when something goes wrong in pycyphal internals.
 
+- **v1.27.2:**
+
+  - Publish diagnostic messages from worker threads on the node's event loop.
+    See `#336 <https://github.com/OpenCyphal/pycyphal/issues/336>`_.
+
 v1.25
 -----
 
