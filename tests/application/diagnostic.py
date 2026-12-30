@@ -54,3 +54,39 @@ async def _unittest_slow_diagnostic_subscriber(
     pub.close()
     node.close()
     await asyncio.sleep(1.0)  # Let the background tasks terminate.
+
+
+@pytest.mark.parametrize("worker_loop", [False, True])
+async def _unittest_slow_diagnostic_publisher_from_thread(
+    compiled: typing.List[pycyphal.dsdl.GeneratedPackageInfo], worker_loop: bool
+) -> None:
+    from pycyphal.application import make_node, NodeInfo, diagnostic, make_registry
+
+    assert compiled
+    publish_loops: typing.List[asyncio.AbstractEventLoop] = []
+
+    class Publisher(diagnostic.DiagnosticPublisher):
+        async def _publish(self, record: diagnostic.Record) -> None:
+            publish_loops.append(asyncio.get_running_loop())
+            await super()._publish(record)
+
+    registry = make_registry(None, typing.cast(Dict[str, bytes], {}))
+    with make_node(NodeInfo(), registry, transport=LoopbackTransport(2222)) as node:
+        sub = node.make_subscriber(diagnostic.Record)
+        logger = logging.Logger("worker")
+        logger.addHandler(Publisher(node))
+
+        async def log_from_loop() -> None:
+            logger.warning("From another thread")
+
+        if worker_loop:
+            await asyncio.to_thread(asyncio.run, log_from_loop())
+        else:
+            await asyncio.to_thread(logger.warning, "From another thread")
+        received = await sub.receive_for(1.0)
+        assert publish_loops == [asyncio.get_running_loop()]
+        assert received is not None
+        msg, _ = received
+        assert msg.text.tobytes() == b"worker: From another thread"
+        assert msg.severity.value == diagnostic.Severity.WARNING
+    await asyncio.sleep(1.0)  # Let the background tasks terminate.
