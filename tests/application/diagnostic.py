@@ -6,7 +6,9 @@ import re
 import typing
 from typing import Dict
 import asyncio
+import inspect
 import logging
+from unittest.mock import patch
 import pytest
 import pycyphal
 from pycyphal.transport.loopback import LoopbackTransport
@@ -90,3 +92,41 @@ async def _unittest_slow_diagnostic_publisher_from_thread(
         assert msg.text.tobytes() == b"worker: From another thread"
         assert msg.severity.value == diagnostic.Severity.WARNING
     await asyncio.sleep(1.0)  # Let the background tasks terminate.
+
+
+async def _unittest_diagnostic_publisher_recovers_from_create_task_failure(
+    compiled: typing.List[pycyphal.dsdl.GeneratedPackageInfo],
+) -> None:
+    from pycyphal.application import make_node, NodeInfo, diagnostic, make_registry
+
+    assert compiled
+    loop = asyncio.get_running_loop()
+    registry = make_registry(None, typing.cast(Dict[str, bytes], {}))
+    with make_node(NodeInfo(), registry, transport=LoopbackTransport(2222)) as node:
+        sub = node.make_subscriber(diagnostic.Record)
+        logger = logging.Logger("diagnostic-recovery")
+        logger.addHandler(diagnostic.DiagnosticPublisher(node))
+
+        # Run the first scheduling callback directly so the injection cannot affect unrelated loop tasks.
+        with patch.object(loop, "call_soon_threadsafe") as schedule:
+            logger.warning("Rejected")
+        schedule.assert_called_once()
+        scheduled = schedule.call_args
+        assert scheduled is not None
+        with patch.object(loop, "create_task", side_effect=RuntimeError("task creation refused")) as create_task:
+            with pytest.raises(RuntimeError, match="task creation refused"):
+                scheduled.args[0]()
+        create_task.assert_called_once()
+        attempted = create_task.call_args
+        assert attempted is not None
+        publication = attempted.args[0]
+        try:
+            assert inspect.getcoroutinestate(publication) == inspect.CORO_CLOSED
+        finally:
+            publication.close()  # Avoid leaking a coroutine if the assertion fails.
+
+        logger.warning("Published after rejection")
+        msg = await sub.get(1.0)
+        assert msg is not None
+        assert msg.text.tobytes() == b"diagnostic-recovery: Published after rejection"
+    await asyncio.sleep(0)  # Let cancelled tasks finish.

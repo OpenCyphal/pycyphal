@@ -190,7 +190,13 @@ class DiagnosticPublisher(logging.Handler):
             if self._loop is None:  # The node closed before the callback ran.
                 self._busy.release()
                 return
-            self._task = loop.create_task(self._publish(dcs_rec))
+            publication = self._publish(dcs_rec)
+            try:
+                self._task = loop.create_task(publication)
+            except BaseException:
+                publication.close()
+                self._busy.release()
+                raise
             self._task.add_done_callback(lambda _: self._busy.release())
 
         try:
