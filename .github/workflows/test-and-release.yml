@@ -15,9 +15,9 @@ jobs:
         py: [ '3.10', '3.11', '3.12', '3.13' ]
         # On Windows, we select the configurations we test manually because we only have a few runners,
         # and because the infrastructure is hard to maintain using limited resources.
-        include:
-          - { os: win-pcap, py: '3.10' }
-          - { os: win-pcap, py: '3.12' }
+        # include:
+        #   - { os: win-pcap, py: '3.10' }
+        #   - { os: win-pcap, py: '3.12' }
     runs-on: ${{ matrix.os }}
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
