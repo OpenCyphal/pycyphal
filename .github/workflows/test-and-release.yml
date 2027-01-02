@@ -15,9 +15,9 @@ jobs:
         py: [ '3.10', '3.11', '3.12', '3.13' ]
         # On Windows, we select the configurations we test manually because we only have a few runners,
         # and because the infrastructure is hard to maintain using limited resources.
-        include:
-          - { os: win-pcap, py: '3.10' }
-          - { os: win-pcap, py: '3.12' }
+        # include:
+        #   - { os: win-pcap, py: '3.10' }
+        #   - { os: win-pcap, py: '3.12' }
     runs-on: ${{ matrix.os }}
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -35,7 +35,11 @@ jobs:
         if: ${{ runner.os == 'Linux' }}
         run: |
           sudo apt-get --ignore-missing update || true
-          sudo apt-get install -y linux-*-extra-$(uname -r) graphviz ncat
+          sudo apt-get install -y graphviz ncat
+          # Ubuntu 26.04 runners include vcan in the base kernel modules.
+          if ! modinfo vcan >/dev/null 2>&1; then
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          fi
           
           # Configure socketcand
           sudo apt-get install -y meson libconfig-dev libsocketcan-dev

@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 import asyncio
 import logging
+import threading
 from typing import Optional
 from uavcan.diagnostic import Record_1 as Record
 from uavcan.diagnostic import Severity_1 as Severity
@@ -68,7 +69,7 @@ class DiagnosticPublisher(logging.Handler):
     # noinspection PyTypeChecker,PyUnresolvedReferences
     """
     Implementation of :class:`logging.Handler` that forwards all log messages via the standard
-    diagnostics subject of Cyphal.
+    diagnostics subject of Cyphal. Log records may originate on any thread.
     Log messages that are too long to fit into a Cyphal Record object are truncated.
     Log messages emitted by PyCyphal itself may be dropped to avoid infinite recursion.
     No messages will be published if the local node is anonymous.
@@ -125,33 +126,36 @@ class DiagnosticPublisher(logging.Handler):
     >>> msg.severity.value == Severity.INFO
     True
     >>> node.close()
+
+    ..  doctest::
+        :hide:
+
+        >>> import asyncio
+        >>> doctest_await(asyncio.sleep(0))  # Let cancelled tasks finish.
     """
 
     def __init__(self, node: pycyphal.application.Node, level: int = logging.WARNING) -> None:
         self._pub: Optional[pycyphal.presentation.Publisher[Record]] = None
-        self._fut: Optional[asyncio.Future[None]] = None
+        self._task: Optional[asyncio.Task[None]] = None
         self._forward_timestamp = False
-        self._started = False
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._busy = threading.Lock()
         super().__init__(level)
 
         def start() -> None:
-            self._started = True
             if node.id is not None:
                 self._pub = node.make_publisher(Record)
                 self._pub.priority = pycyphal.transport.Priority.OPTIONAL
                 self._pub.send_timeout = 10.0
+                self._loop = asyncio.get_event_loop()
             else:
                 _logger.info("DiagnosticPublisher not initialized because the local node is anonymous")
 
         def close() -> None:
-            self._started = False
+            self._loop = None
             if self._pub:
                 self._pub.close()
-            if self._fut is not None:
-                try:
-                    self._fut.result()
-                except asyncio.InvalidStateError:
-                    pass  # May be unset https://github.com/OpenCyphal/pycyphal/issues/192
+                self._pub = None
 
         node.add_lifetime_hooks(start, close)
 
@@ -173,21 +177,34 @@ class DiagnosticPublisher(logging.Handler):
         This method intentionally drops all low-severity messages originating from within PyCyphal itself
         to prevent infinite recursion through the logging system.
         """
-        if not self._started or (record.module.startswith(pycyphal.__name__) and record.levelno < logging.ERROR):
+        loop = self._loop
+        if loop is None or (record.module.startswith(pycyphal.__name__) and record.levelno < logging.ERROR):
             return
 
-        # Further, unconditionally drop all messages while publishing is in progress for the same reason.
-        # This logic may need to be reviewed later.
-        if self._fut is not None and self._fut.done():
-            self._fut.result()
-            self._fut = None
+        dcs_rec = self.log_record_to_diagnostic_message(record, self._forward_timestamp)
+        # Keep at most one publication pending, including callbacks waiting for the node thread.
+        if not self._busy.acquire(blocking=False):  # pylint: disable=consider-using-with
+            return
 
-        dcs_rec = DiagnosticPublisher.log_record_to_diagnostic_message(record, self._forward_timestamp)
-        if self._fut is None:
-            self._fut = asyncio.ensure_future(self._publish(dcs_rec))
-        else:
-            # DROPPED
-            pass
+        def schedule() -> None:
+            if self._loop is None:  # The node closed before the callback ran.
+                self._busy.release()
+                return
+            publication = self._publish(dcs_rec)
+            try:
+                self._task = loop.create_task(publication)
+            except BaseException:
+                publication.close()
+                self._busy.release()
+                raise
+            self._task.add_done_callback(lambda _: self._busy.release())
+
+        try:
+            loop.call_soon_threadsafe(schedule)
+        except RuntimeError:
+            self._busy.release()
+            if not loop.is_closed():
+                raise
 
     async def _publish(self, record: Record) -> None:
         try:
